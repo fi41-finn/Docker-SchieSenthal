@@ -105,8 +105,21 @@
 
 | Bereich | Umsetzung im Projekt |
 | --- | --- |
-| Images | Gepinnte Versionen (`mariadb:11.4`, `wordpress:6.7-php8.3-apache`, `phpmyadmin:5.2-apache`) |
-| Startreihenfolge | MariaDB-Healthcheck + `depends_on: condition: service_healthy` |
-| Persistenz & Sync | Named Volume `db_data` + Bind-Mount `./wordpress/wp-content` |
+| Images | Gepinnte Versionen (`mariadb:11.4`, `wordpress:6.7-php8.3-apache`, `phpmyadmin:5.2-apache`, `ghcr.io/requarks/wiki:2`, `grafana/grafana:10.4.19`) |
+| Startreihenfolge | MariaDB-Healthcheck + `depends_on: condition: service_healthy` (Wiki & Grafana starten unabhängig) |
+| Persistenz & Sync | Named Volumes (`db_data`, `wiki_data`, `grafana_data`) + Bind-Mount `./wordpress/wp-content` |
 | Sicherheit | `.env` in `.gitignore`, Fail-Fast-Variablen, `127.0.0.1`-Bindung, DB-Port nicht exponiert |
-| Port-Konflikte | Konfigurierbare Host-Ports `WP_PORT` / `PMA_PORT` mit Defaults `8080` / `8081` |
+| Port-Konflikte | Konfigurierbare Host-Ports `WP_PORT` (`8080`), `PMA_PORT` (`8081`), `WIKI_PORT` (`3000`), `GRAFANA_PORT` (`3001`) |
+
+---
+
+## 7. Erweiterung um Internes Wiki (Wiki.js) & Monitoring (Grafana)
+
+### Prompt (Auszug)
+> „Wie integrieren wir `ghcr.io/requarks/wiki:2` und `grafana/grafana:10` (beide Container-Port 3000) unabhängig von WordPress und phpMyAdmin im gleichen Compose-Netzwerk, und welche Konflikte treten dabei auf?“
+
+### Wichtigste Antworten & Entscheidungen
+- **Port-Konflikt auf Port `3000`:** Beide Container nutzen intern Port `3000`. Um beide parallel erreichbar zu machen, erhält `wiki` den Host-Port `3000` (`${WIKI_PORT:-3000}:3000`) und `grafana` den Host-Port `3001` (`${GRAFANA_PORT:-3001}:3000`), jeweils gebunden an `127.0.0.1`. Eine spätere Vereinheitlichung über einen Reverse Proxy ist vorgesehen.
+- **Grafana Image-Tag:** Da `grafana/grafana:10` auf Docker Hub nicht existiert, wurde das offizielle gepinnte 10er-Release `grafana/grafana:10.4.19` verwendet.
+- **Unabhängige Datenhaltung für Wiki.js:** Durch `DB_TYPE: sqlite` und `DB_FILEPATH: /wiki/data/wiki.sqlite` mit Named Volume `wiki_data` benötigt Wiki.js weder PostgreSQL noch eine Kopplung an die WordPress-MariaDB (`db`).
+- **Grafana-Persistenz & Credentials:** Named Volume `grafana_data:/var/lib/grafana` sowie optionale Variablen `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` mit sicheren lokalen Defaults (`admin`/`admin`), damit bestehende `.env`-Dateien kompatibel bleiben.
