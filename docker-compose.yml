@@ -47,5 +47,29 @@ services:
       PMA_PORT: 3306
       UPLOAD_LIMIT: ${PMA_UPLOAD_LIMIT:-64M}
 
+  wiki:
+    image: ghcr.io/requarks/wiki:2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WIKI_PORT:-3000}:3000"
+    environment:
+      DB_TYPE: sqlite
+      DB_FILEPATH: /wiki/data/wiki.sqlite
+    volumes:
+      - wiki_data:/wiki/data
+
+  grafana:
+    image: grafana/grafana:10.4.19
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - grafana_data:/var/lib/grafana
+
 volumes:
   db_data:
+  wiki_data:
+  grafana_data:
