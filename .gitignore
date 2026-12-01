@@ -13,6 +13,15 @@ wordpress/wp-content/cache/
 wordpress/wp-content/debug.log
 *.log
 
+# Vom WordPress-Container beim Erststart kopierte Standard-Themes/-Plugins
+# (Eigene Plugins und Themes unter plugins/ bzw. themes/ bleiben versioniert)
+wordpress/wp-content/index.php
+wordpress/wp-content/plugins/index.php
+wordpress/wp-content/plugins/akismet/
+wordpress/wp-content/plugins/hello.php
+wordpress/wp-content/themes/index.php
+wordpress/wp-content/themes/twentytwenty*/
+
 # Betriebssystem- & Editor-Dateien
 .DS_Store
 Thumbs.db
