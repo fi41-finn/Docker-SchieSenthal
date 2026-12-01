@@ -1,30 +1,39 @@
 # Lokale Intranet- & IT-Tool-Umgebung (`wp-int-SchieSenthal`)
 
-Lokale, containerisierte Entwicklungs- und Integrationsplattform für die interne IT-Abteilung auf Basis von **Docker** und **Docker Compose** – bestehend aus **WordPress**, **MariaDB**, **phpMyAdmin**, einem internen **Wiki (Wiki.js)** und dem Monitoring-System **Grafana**.
+Lokale, containerisierte Entwicklungs- und Integrationsplattform für die interne IT-Abteilung auf Basis von **Docker** und **Docker Compose** – bestehend aus **WordPress**, **MariaDB**, **phpMyAdmin**, einem internen **Wiki (Wiki.js)**, dem Monitoring-System **Grafana** sowie einem zentralen **Reverse Proxy (Nginx Proxy Manager)** mit eigener **MariaDB** für Subdomain-Routing, **HTTPS/TLS** und **Access Control (Basic Auth)**.
 
 ## Motivation
 
-In der Vergangenheit kam es wiederholt zu Ausfällen im produktiven Intranet, da Entwicklungsarbeiten, Theme-/Plugin-Anpassungen und Konfigurationsänderungen direkt am Produktivsystem durchgeführt wurden.  
-Mit dieser Docker-Compose-Umgebung erhält die interne IT-Abteilung eine reproduzierbare, isolierte lokale Plattform, um neben dem WordPress-Intranet auch zusätzliche interne Werkzeuge (**Wissensdatenbank** und **Monitoring**) parallel und unabhängig voneinander zu testen.
+In der Vergangenheit kam es wiederholt zu Ausfällen im produktiven Intranet, da Änderungen direkt am Produktivsystem durchgeführt wurden. Mit dem Ausbau um weitere interne Werkzeuge (**Wiki.js** und **Grafana**) zeigte sich zudem ein neues Betriebsproblem:
+
+- Viele unterschiedliche Host-Ports (`8080`, `8081`, `3000`, `3001`) waren unübersichtlich und fehleranfällig.
+- Interne Web-Tools sollten konsistent über sprechende **Subdomains** (`*.localhost`) und verschlüsselt per **HTTPS** erreichbar sein.
+- Sensible Administrationsoberflächen wie **phpMyAdmin** sollten zusätzlich durch **Basic-Auth-Passwortschutz** am Proxy abgesichert werden.
+
+Durch die Integration von **Nginx Proxy Manager (NPM)** laufen nun alle Anwendungen gekapselt ohne direkte Host-Port-Mappings im gemeinsamen Docker-Netzwerk `wp-net` und werden zentral über Port `80`/`443` bereitgestellt.
 
 ---
 
 ## Services & Architektur
 
-Alle fünf Container laufen im gemeinsamen Compose-Standardnetzwerk (`wp-int-schiesenthal_default`) und können sich intern über ihre Servicenamen (`db`, `wordpress`, `phpmyadmin`, `wiki`, `grafana`) erreichen. `wiki` und `grafana` laufen vollständig unabhängig von `wordpress`, `phpmyadmin` und `db`.
+Alle sieben Container laufen im gemeinsamen Docker-Netzwerk **`wp-net`** und kommunizieren intern über ihre Servicenamen (`npm`, `npm-db`, `db`, `wordpress`, `phpmyadmin`, `wiki`, `grafana`). **Ausschließlich `npm` exponiert Host-Ports (`80`, `443`, `81`)** – sämtliche anderen Services mappen keine Ports mehr nach außen.
 
-| Service | Image | Container-Port | Host-URL | Persistenz / Sync | Abhängigkeit |
+| Service | Image | Interner Port | Host-Port / Zugriff | Persistenz / Sync | Abhängigkeit |
 | --- | --- | --- | --- | --- | --- |
-| **`wordpress`** | `wordpress:6.7-php8.3-apache` | `80` | [http://localhost:8080](http://localhost:8080) | Bind-Mount `./wordpress/wp-content:/var/www/html/wp-content` | Startet erst, wenn `db` **healthy** ist |
-| **`db`** | `mariadb:11.4` | `3306` | *(nur intern im Docker-Netzwerk)* | Named Volume `db_data:/var/lib/mysql` | Healthcheck (`healthcheck.sh --connect --innodb_initialized`) |
-| **`phpmyadmin`** | `phpmyadmin:5.2-apache` | `80` | [http://localhost:8081](http://localhost:8081) | – | Startet erst, wenn `db` **healthy** ist |
-| **`wiki`** | `ghcr.io/requarks/wiki:2` | `3000` | [http://localhost:3000](http://localhost:3000) | Named Volume `wiki_data:/wiki/data` (SQLite) | Keine (läuft unabhängig) |
-| **`grafana`** | `grafana/grafana:10.4.19` | `3000` | [http://localhost:3001](http://localhost:3001) | Named Volume `grafana_data:/var/lib/grafana` | Keine (läuft unabhängig) |
+| **`npm`** | `jc21/nginx-proxy-manager:2` | `80`, `443`, `81` | `80:80` (HTTP), `443:443` (HTTPS), `81:81` ([Admin-UI](http://localhost:81)) | Bind-Mounts `./proxy/data:/data`, `./proxy/letsencrypt:/etc/letsencrypt` | Startet erst, wenn `npm-db` **healthy** ist |
+| **`npm-db`** | `mariadb:10.5` | `3306` | *(nur intern in `wp-net`, ausschließlich für NPM)* | Named Volume `npm_db_data:/var/lib/mysql` | Healthcheck (`mysqladmin ping`) |
+| **`wordpress`** | `wordpress:6.7-php8.3-apache` | `80` | [https://wp.localhost](https://wp.localhost) *(via NPM)* | Bind-Mount `./wordpress/wp-content:/var/www/html/wp-content` | Startet erst, wenn `db` **healthy** ist |
+| **`db`** | `mariadb:11.4` | `3306` | *(nur intern in `wp-net`, ausschließlich für WordPress)* | Named Volume `db_data:/var/lib/mysql` | Healthcheck (`healthcheck.sh`) |
+| **`phpmyadmin`** | `phpmyadmin:5.2-apache` | `80` | [https://pma.localhost](https://pma.localhost) *(via NPM + Basic Auth)* | – | Startet erst, wenn `db` **healthy** ist |
+| **`wiki`** | `ghcr.io/requarks/wiki:2` | `3000` | [https://wiki.localhost](https://wiki.localhost) *(via NPM)* | Named Volume `wiki_data:/wiki/data` (SQLite) | Keine (läuft unabhängig) |
+| **`grafana`** | `grafana/grafana:10.4.19` | `3000` | [https://grafana.localhost](https://grafana.localhost) *(via NPM)* | Named Volume `grafana_data:/var/lib/grafana` | Keine (läuft unabhängig) |
 
-### Einsatzmöglichkeiten der neuen Tools in der IT-Abteilung
+### Warum keine Anwendungs-Ports mehr nach außen gemappt werden müssen
 
-- **Internes Wiki (`Wiki.js`):** Zentrale Wissensdatenbank für IT-Runbooks, System- und Netzwerkdokumentationen, Onboarding-Leitfäden, Troubleshooting-Anleitungen sowie die Dokumentation von Änderungen am WordPress-Intranet.
-- **Monitoring-System (`Grafana`):** Visualisierung und Überwachung von Infrastruktur-, Container- und Anwendungsmetriken (z. B. CPU-/RAM-Auslastung, Antwortzeiten des Intranets, Datenbank-Performance und Alerting in Kombination mit Datenquellen wie Prometheus oder Loki).
+1. **Interne Docker-DNS-Auflösung im Netzwerk `wp-net`:** Da sich Nginx Proxy Manager und alle Ziel-Container im selben benannten Docker-Netzwerk (`wp-net`) befinden, erreicht NPM jeden Dienst direkt über seinen Servicenamen und internen Container-Port (z. B. `wordpress:80`, `phpmyadmin:80`, `wiki:3000`, `grafana:3000`). Ein `ports:`-Mapping auf dem Host ist dafür nicht erforderlich.
+2. **Domain-basiertes Routing (Host-Header & SNI):** Sämtlicher Browser-Traffic geht zentral über die Standardports `80` (automatischer Redirect auf HTTPS) und `443` (HTTPS) an den Reverse Proxy. Anhand der angefragten Subdomain (`wp.localhost`, `pma.localhost`, `wiki.localhost`, `grafana.localhost`) leitet NPM die Anfrage intern an den passenden Container weiter.
+3. **Keine Port-Konflikte mehr:** Selbst wenn mehrere Container intern identische Ports nutzen (z. B. `wiki:3000` und `grafana:3000` oder `wordpress:80` und `phpmyadmin:80`), müssen keine ausweichenden Host-Ports (`8080`, `8081`, `3001`) mehr vergeben oder gemerkt werden.
+4. **Erhöhte Sicherheit (kleinere Angriffsfläche):** Kein Anwendungs-Container ist mehr direkt über den Host erreichbar. Sicherheitsmechanismen wie **TLS/HTTPS**, **Force SSL**, **Block Common Exploits** und **HTTP Basic Auth** (für phpMyAdmin) werden zentral am Reverse Proxy erzwungen und können nicht über offene Direktports umgangen werden.
 
 ---
 
@@ -37,13 +46,22 @@ wp-int-SchieSenthal/
 ├─ .gitignore
 ├─ README.md
 ├─ KI_PROMPTS.md
+├─ proxy/
+│  ├─ data/              # NPM-Laufzeitdaten (per .gitignore ausgeschlossen, .gitkeep versioniert)
+│  ├─ letsencrypt/       # Zertifikatsdaten (per .gitignore ausgeschlossen, .gitkeep versioniert)
+│  └─ .gitkeep
 ├─ docs/
 │  └─ screenshots/
 │     ├─ .gitkeep
-│     ├─ wordpress-setup.png
-│     ├─ phpmyadmin-login.png
-│     ├─ wiki-setup.png
-│     └─ grafana-home.png
+│     ├─ npm-proxy-hosts.png
+│     ├─ npm-proxy-host-config.png
+│     ├─ npm-proxy-host-ssl.png
+│     ├─ npm-access-list.png
+│     ├─ https-wordpress.png
+│     ├─ https-phpmyadmin-auth.png
+│     ├─ https-phpmyadmin.png
+│     ├─ https-wiki.png
+│     └─ https-grafana.png
 └─ wordpress/
    └─ wp-content/
       ├─ plugins/        # Eigene Plugins (.gitkeep für Versionierung)
@@ -58,6 +76,8 @@ wp-int-SchieSenthal/
 - **Docker Engine** / **Docker Desktop** (laufender Docker-Daemon)
 - **Docker Compose** (v2 oder neuer, Befehl `docker compose`)
 - **Git**
+- Freie lokale Host-Ports **`80`**, **`443`** und **`81`**
+- Lokale Auflösung von `*.localhost` auf `127.0.0.1` / `::1` (unter Windows 10/11, macOS und modernen Browsern gemäß RFC 6761 standardmäßig aktiv; bei älteren Systemen ggf. in `/etc/hosts` bzw. `C:\Windows\System32\drivers\etc\hosts` eintragen).
 
 ---
 
@@ -84,9 +104,12 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Öffne `.env` und ersetze mindestens die Platzhalter `MARIADB_PASSWORD`, `MARIADB_ROOT_PASSWORD` sowie optional `GRAFANA_ADMIN_PASSWORD`.
+Ersetze in `.env` mindestens die Platzhalter für:
+- WordPress-MariaDB: `MARIADB_PASSWORD`, `MARIADB_ROOT_PASSWORD`
+- NPM-MariaDB: `NPM_DB_PASSWORD`, `NPM_DB_ROOT_PASSWORD`
+- optional `GRAFANA_ADMIN_PASSWORD`
 
-> **Wichtig:** Die Datei `.env` ist in `.gitignore` eingetragen und darf **niemals** in Git eingecheckt oder gepusht werden.
+> **Wichtig:** `.env` steht in `.gitignore` und darf **niemals** ins Repository committed werden.
 
 ### 3. Container starten
 
@@ -94,95 +117,133 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Status und Healthcheck aller Container prüfen:
+Status und Netzwerkzugehörigkeit prüfen:
 
 ```bash
 docker compose ps
+docker network inspect wp-net
 ```
 
-Sobald `db` den Status `healthy` erreicht, starten `wordpress` und `phpmyadmin` automatisch. `wiki` und `grafana` starten unabhängig davon sofort.
-
-### 4. Dienste im Browser prüfen (URLs aller Tools)
-
-Alle vier Web-Anwendungen sind gleichzeitig erreichbar:
-
-- **WordPress:** [http://localhost:8080](http://localhost:8080)  
-  WordPress-Installer bzw. lokales Intranet.
-- **phpMyAdmin:** [http://localhost:8081](http://localhost:8081)  
-  Login mit dem in `.env` hinterlegten Datenbankbenutzer (`MARIADB_USER` und `MARIADB_PASSWORD`).
-- **Internes Wiki (Wiki.js):** [http://localhost:3000](http://localhost:3000)  
-  Einrichtungsassistent (Administrator-Konto und Site-URL beim Erststart anlegen).
-- **Monitoring (Grafana):** [http://localhost:3001](http://localhost:3001)  
-  Standard-Login: Benutzer `admin`, Passwort `admin` (oder gemäß `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` in `.env`). Beim ersten Login bietet Grafana eine Passwortänderung an.
+Sobald `npm-db` und `db` den Status `healthy` erreichen, starten `npm`, `wordpress` und `phpmyadmin` automatisch. `wiki` und `grafana` starten parallel dazu.
 
 ---
 
-## Screenshots (Inbetriebnahme & Funktionstest)
+## Einrichtung des Nginx Proxy Managers (Proxy Hosts, TLS & Access Control)
 
-### WordPress-Installer (`http://localhost:8080`)
+Nach dem ersten Start ist die Verwaltungsoberfläche unter **[http://localhost:81](http://localhost:81)** erreichbar:
 
-![WordPress Setup-Screen](docs/screenshots/wordpress-setup.png)
+### 1. Admin-Konto anlegen & anmelden
+- Beim Erststart von `jc21/nginx-proxy-manager:2` (v2.17.1) wird auf `http://localhost:81` der Ersteinrichtungs-Dialog angezeigt. Dort wird das lokale Admin-Konto angelegt (z. B. `admin@example.com` mit eigenem Passwort) und angemeldet.
 
-### phpMyAdmin (`http://localhost:8081`)
+### 2. Lokales selbstsigniertes SAN-Zertifikat erstellen & hochladen
+Da `.localhost`-Domains nicht öffentlich per Let's Encrypt HTTP-01 validiert werden können, wurde ein lokales selbstsigniertes **SAN-Zertifikat** (Subject Alternative Names für `*.localhost`, `wp.localhost`, `pma.localhost`, `wiki.localhost`, `grafana.localhost`, `localhost`) erzeugt:
 
-![phpMyAdmin Login & Datenbankübersicht](docs/screenshots/phpmyadmin-login.png)
+```bash
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout local.key -out local.crt \
+  -subj "/C=DE/ST=NRW/L=Duesseldorf/O=SchieSenthal-IT/CN=*.localhost" \
+  -addext "subjectAltName=DNS:*.localhost,DNS:wp.localhost,DNS:pma.localhost,DNS:wiki.localhost,DNS:grafana.localhost,DNS:localhost"
+```
 
-### Internes Wiki – Wiki.js (`http://localhost:3000`)
+Anschließend im NPM-UI unter **Certificates → Add SSL Certificate → Custom**:
+- **Name:** `Localhost Self-Signed SAN (*.localhost)`
+- **Certificate Key:** `local.key`
+- **Certificate:** `local.crt`
 
-![Wiki.js Setup-Assistent im Browser](docs/screenshots/wiki-setup.png)
+### 3. Basic-Auth Access List für phpMyAdmin anlegen
+Unter **Access Lists → Add Access List**:
+- **Name:** `phpMyAdmin Basic-Auth`
+- **Details:** `Pass Auth to Host` deaktiviert (damit der Proxy-Basic-Auth-Header nicht an phpMyAdmin durchgereicht wird)
+- **Authorization:** Benutzername und Passwort anlegen (z. B. `pma-admin` / lokales Passwort)
 
-### Monitoring – Grafana (`http://localhost:3001`)
+### 4. Proxy Hosts konfigurieren
+Unter **Hosts → Proxy Hosts → Add Proxy Host** wurden folgende vier Weiterleitungen eingerichtet:
 
-![Grafana Home-Dashboard nach erfolgreichem Login](docs/screenshots/grafana-home.png)
+| Subdomain (HTTPS) | Scheme | Forward Hostname | Forward Port | SSL-Zertifikat & Optionen | Access List | Websockets |
+| --- | --- | --- | --- | --- | --- | --- |
+| `wp.localhost` | `http` | `wordpress` | `80` | `Localhost Self-Signed SAN (*.localhost)`, **Force SSL**, **HTTP/2**, **Block Common Exploits** | Public | Aktiviert |
+| `pma.localhost` | `http` | `phpmyadmin` | `80` | `Localhost Self-Signed SAN (*.localhost)`, **Force SSL**, **HTTP/2**, **Block Common Exploits** | **`phpMyAdmin Basic-Auth`** | Deaktiviert |
+| `wiki.localhost` | `http` | `wiki` | `3000` | `Localhost Self-Signed SAN (*.localhost)`, **Force SSL**, **HTTP/2**, **Block Common Exploits** | Public | Aktiviert |
+| `grafana.localhost` | `http` | `grafana` | `3000` | `Localhost Self-Signed SAN (*.localhost)`, **Force SSL**, **HTTP/2**, **Block Common Exploits** | Public | Aktiviert |
+
+> **Hinweis zu selbstsignierten Zertifikaten:** Beim ersten Aufruf einer `https://*.localhost`-Subdomain zeigt der Browser eine Zertifikatswarnung an, da das lokale Zertifikat selbst signiert ist. Nach einmaliger Bestätigung (*Erweitert → Weiter zu ...*) wird die Verbindung verschlüsselt aufgebaut.
+
+---
+
+## Screenshots (Reverse Proxy & HTTPS-Dienste)
+
+### Nginx Proxy Manager – Proxy Hosts Übersicht (`http://localhost:81`)
+
+![NPM Proxy Hosts Übersicht](docs/screenshots/npm-proxy-hosts.png)
+
+### Nginx Proxy Manager – Proxy Host Konfiguration (`pma.localhost` Details & Access List)
+
+![NPM Proxy Host Details](docs/screenshots/npm-proxy-host-config.png)
+
+### Nginx Proxy Manager – SSL-Konfiguration (`Force SSL` & selbstsigniertes SAN-Zertifikat)
+
+![NPM Proxy Host SSL-Tab](docs/screenshots/npm-proxy-host-ssl.png)
+
+### Nginx Proxy Manager – Access Lists (`phpMyAdmin Basic-Auth`)
+
+![NPM Access Lists](docs/screenshots/npm-access-list.png)
+
+### WordPress über HTTPS (`https://wp.localhost`)
+
+![WordPress Installer über HTTPS](docs/screenshots/https-wordpress.png)
+
+### phpMyAdmin über HTTPS – Basic-Auth-Schutz (`https://pma.localhost`)
+
+Ohne gültige Basic-Auth-Zugangsdaten blockiert Nginx Proxy Manager den Zugriff mit **HTTP `401 Authorization Required`**:
+
+![phpMyAdmin Basic Auth 401](docs/screenshots/https-phpmyadmin-auth.png)
+
+Nach erfolgreicher Basic-Auth-Anmeldung erscheint die phpMyAdmin-Oberfläche über HTTPS:
+
+![phpMyAdmin nach Basic Auth über HTTPS](docs/screenshots/https-phpmyadmin.png)
+
+### Internes Wiki (Wiki.js) über HTTPS (`https://wiki.localhost`)
+
+![Wiki.js Setup über HTTPS](docs/screenshots/https-wiki.png)
+
+### Monitoring (Grafana) über HTTPS (`https://grafana.localhost`)
+
+![Grafana Dashboard über HTTPS](docs/screenshots/https-grafana.png)
 
 ---
 
 ## Funktionstest (Ergebnisübersicht)
 
-Nach dem Start mit `docker compose up -d` wurden alle Services geprüft:
+Nach dem Start mit `docker compose up -d` wurden alle Weiterleitungen, TLS-Redirects, Access Control und Port-Absicherungen verifiziert:
 
 | Prüfung | Ergebnis |
 | --- | --- |
-| **WordPress (`http://localhost:8080`)** | Erreichbar (HTTP 200), Weiterleitung zum Installer, Reload fehlerfrei |
-| **phpMyAdmin (`http://localhost:8081`)** | Erreichbar (HTTP 200), Login-Maske lädt sauber, Reload fehlerfrei |
-| **Wiki.js (`http://localhost:3000`)** | Erreichbar (HTTP 200), SQLite-Verbindung erfolgreich (`Wiki.js 2.5.317`), Setup-Formular & Reload fehlerfrei |
-| **Grafana (`http://localhost:3001`)** | Erreichbar (HTTP 200), Login (`admin`/`admin`) erfolgreich, Dashboard lädt, Session bleibt nach Reload erhalten |
-| **Container-Logs (`docker compose logs`)** | Keine Fehler in `db`, `wordpress`, `phpmyadmin`, `wiki` und `grafana` |
-| **Gemeinsames Docker-Netzwerk** | Alle fünf Container befinden sich im Netzwerk `wp-int-schiesenthal_default` |
-
----
-
-## Aufgetretene Konflikte & Probleme (Dokumentation)
-
-Während der Erweiterung um Wiki.js und Grafana traten folgende technische Konflikte bzw. Besonderheiten auf:
-
-### 1. Port-Konflikt auf Container-Port `3000` (Wiki.js vs. Grafana)
-- **Problem:** Sowohl **Wiki.js** (`ghcr.io/requarks/wiki:2`) als auch **Grafana** (`grafana/grafana:10.4.19`) nutzen innerhalb des Containers standardmäßig Port `3000`. Würden beide Services unverändert auf Host-Port `3000` gemappt (`3000:3000`), schlägt der Start des zweiten Containers mit einem Port-Bindungsfehler (`Bind for 127.0.0.1:3000 failed: port is already allocated`) fehl.
-- **Aktuelle Lösung:** Unterschiedliche Host-Ports in `docker-compose.yml` (`127.0.0.1:${WIKI_PORT:-3000}:3000` für `wiki` und `127.0.0.1:${GRAFANA_PORT:-3001}:3000` für `grafana`). Dadurch sind alle vier Anwendungen gleichzeitig erreichbar.
-- **Ausblick:** Da mit jedem weiteren Tool zusätzliche Host-Ports gemerkt und verwaltet werden müssen (`8080`, `8081`, `3000`, `3001`), ist diese Port-Aufteilung nur eine Übergangslösung. Eine zentrale technische Lösung (z. B. ein **Reverse Proxy** mit einheitlichem Port `80`/`443` und sprechenden Pfaden/Subdomains) folgt in den nächsten Schritten.
-
-### 2. Image-Tag `grafana/grafana:10` auf Docker Hub nicht vorhanden
-- **Problem:** Der Start mit dem im Arbeitsauftrag genannten Major-Tag `grafana/grafana:10` schlug beim Image-Pull mit `failed to resolve reference "docker.io/grafana/grafana:10": not found` fehl. Grafana veröffentlicht auf Docker Hub keine reinen Major-Tags (`:10`), sondern vollständige SemVer-Tags (`10.x.y`).
-- **Lösung:** Verwendung des offiziellen, gepinnten 10er-Releases `grafana/grafana:10.4.19`. Dies sorgt gleichzeitig für reproduzierbare Builds im gesamten Team.
-
-### 3. Datenbank-Anforderung von Wiki.js (`ghcr.io/requarks/wiki:2`)
-- **Problem:** Ohne explizite Datenbank-Umgebungsvariablen versucht Wiki.js beim Start standardmäßig eine Verbindung zu einem PostgreSQL-Server auf `localhost:5432` herzustellen und startet nicht.
-- **Lösung:** Konfiguration von Wiki.js auf die integrierte SQLite-Datenbank (`DB_TYPE: sqlite`, `DB_FILEPATH: /wiki/data/wiki.sqlite`) mit eigenem Named Volume (`wiki_data:/wiki/data`). Dadurch läuft das Wiki stabil und komplett unabhängig von WordPress und der MariaDB-Instanz (`db`).
+| **HTTP → HTTPS Auto-Redirect** (`http://wp/pma/wiki/grafana.localhost`) | Alle vier Subdomains liefern `301 Moved Permanently` auf `https://<subdomain>.localhost/` |
+| **WordPress (`https://wp.localhost`)** | `302` → `https://wp.localhost/wp-admin/install.php` (`HTTP 200`), WordPress-Installer lädt fehlerfrei über HTTPS |
+| **phpMyAdmin ohne Auth (`https://pma.localhost`)** | `HTTP 401 Unauthorized` mit `WWW-Authenticate: Basic realm="Authorization required"` |
+| **phpMyAdmin mit Basic Auth (`https://pma.localhost`)** | `HTTP 200 OK`, Secure-Cookies (`__Secure-phpMyAdmin_https`), Login-Maske lädt über HTTPS |
+| **Wiki.js (`https://wiki.localhost`)** | `HTTP 200 OK`, Wiki.js `2.5.317` Setup-Oberfläche lädt über HTTPS |
+| **Grafana (`https://grafana.localhost`)** | `302` → `/login`, Anmeldung erfolgreich (`admin`/`admin`), Home-Dashboard lädt über HTTPS |
+| **Direkte Anwendungs-Ports (`8080`, `8081`, `3000`, `3001`)** | Alle vier alten Host-Ports sind geschlossen (`TcpTestSucceeded = False`) |
+| **Datenbanktrennung** | `npm` nutzt ausschließlich `npm-db` (`mariadb:10.5`, Volume `npm_db_data`); WordPress/phpMyAdmin nutzen ausschließlich `db` (`mariadb:11.4`, Volume `db_data`) |
+| **Gemeinsames Docker-Netzwerk (`wp-net`)** | Alle sieben Container (`npm`, `npm-db`, `db`, `wordpress`, `phpmyadmin`, `wiki`, `grafana`) befinden sich im Netzwerk `wp-net` |
 
 ---
 
 ## Lokale Entwicklung & Persistenz
 
-- **WordPress Plugins & Themes:** Durch den Bind-Mount `./wordpress/wp-content:/var/www/html/wp-content` stehen Änderungen an eigenen Plugins (`wordpress/wp-content/plugins/`) und Themes (`wordpress/wp-content/themes/`) sofort im Container zur Verfügung.
+- **WordPress Plugins & Themes:** Bind-Mount `./wordpress/wp-content:/var/www/html/wp-content`.
+- **Reverse-Proxy-Konfiguration & Zertifikate:** Bind-Mounts `./proxy/data:/data` und `./proxy/letsencrypt:/etc/letsencrypt` (Laufzeitdateien per `.gitignore` ausgeschlossen, Ordnerstruktur über `.gitkeep` versioniert).
 - **Datenbank- & Tool-Persistenz:**
-  - `db_data` speichert die MariaDB-Datenbank von WordPress.
-  - `wiki_data` speichert die SQLite-Datenbank und Inhalte von Wiki.js.
-  - `grafana_data` speichert Dashboards, Datenquellen und Benutzer von Grafana.
+  - `npm_db_data`: MariaDB-Datenbank ausschließlich für Nginx Proxy Manager (`npm-db`).
+  - `db_data`: MariaDB-Datenbank für WordPress (`db`).
+  - `wiki_data`: SQLite-Datenbank von Wiki.js (`wiki`).
+  - `grafana_data`: Dashboards, Datenquellen und Benutzer von Grafana (`grafana`).
 - **Umgebung stoppen (Daten behalten):**
   ```bash
   docker compose down
   ```
-- **Kompletter Reset inkl. aller Volumes (Achtung: löscht alle Daten in DB, Wiki und Grafana!):**
+- **Kompletter Reset inkl. aller Volumes (Achtung: löscht alle Daten in beiden DBs, Wiki und Grafana!):**
   ```bash
   docker compose down -v
   ```
@@ -192,30 +253,28 @@ Während der Erweiterung um Wiki.js und Grafana traten folgende technische Konfl
 ## Sicherheitshinweise
 
 - **Keine Passwörter in Git:** Zugangsdaten werden ausschließlich lokal in `.env` gepflegt und durch `.gitignore` geschützt.
-- **Fail-Fast-Konfiguration:** Fehlende Pflichtvariablen in `.env` brechen den Start von MariaDB/WordPress mit einer klaren Fehlermeldung ab (`${VAR:?...}`).
-- **Lokale Port-Bindung:** Alle vier Web-Oberflächen (`8080`, `8081`, `3000`, `3001`) sind explizit an `127.0.0.1` gebunden und nicht im lokalen Netzwerk exponiert.
-- **Geschützte Datenbank:** Der MariaDB-Port `3306` ist nicht auf dem Host freigegeben, sondern nur intern über das Docker-Netzwerk erreichbar.
-- **Kein Auto-Login in phpMyAdmin:** Die Anmeldung erfolgt bewusst interaktiv über den DB-Benutzer.
+- **Fail-Fast-Konfiguration:** Fehlende Pflichtvariablen in `.env` brechen den Start mit einer klaren Fehlermeldung ab (`${VAR:?...}`).
+- **Strikte Datenbanktrennung:** Nginx Proxy Manager nutzt eine eigene MariaDB-Instanz (`npm-db`, `mariadb:10.5`) mit eigenem Volume `npm_db_data` – vollständig getrennt von der WordPress-Datenbank (`db`, `mariadb:11.4`).
+- **Keine exponierten Backend-Ports:** Weder Datenbanken (`3306`) noch Web-Anwendungen (`wordpress`, `phpmyadmin`, `wiki`, `grafana`) mappen Ports auf den Host.
+- **Verschlüsselung & Zugriffskontrolle:** Alle vier Dienste erzwingen HTTPS (`Force SSL`), und `pma.localhost` ist zusätzlich durch eine NPM Basic-Auth Access List geschützt.
 
 ---
 
-## Fehlerbehebung & Port-Konflikte
+## Fehlerbehebung
 
-- **Host-Port bereits belegt (`8080`, `8081`, `3000` oder `3001`):**  
-  Passe in deiner lokalen `.env` einfach `WP_PORT`, `PMA_PORT`, `WIKI_PORT` bzw. `GRAFANA_PORT` an (z. B. `WIKI_PORT=3010`, `GRAFANA_PORT=3011`) und starte neu mit `docker compose up -d`.
-- **Container-Logs anzeigen (alle oder pro Service):**
+- **Ports `80`, `443` oder `81` bereits belegt:**  
+  Prüfen, ob lokal ein anderer Webserver (z. B. IIS, Apache, Nginx, Skype/WSL-Proxy) auf Port 80/443 lauscht (`netstat -ano | findstr :80`).
+- **Container-Logs anzeigen:**
   ```bash
-  docker compose logs -f
-  docker compose logs -f wiki grafana
+  docker compose logs -f npm npm-db
+  docker compose logs -f wordpress phpmyadmin wiki grafana
   ```
 - **Netzwerkzugehörigkeit prüfen:**
   ```bash
-  docker network inspect wp-int-schiesenthal_default
+  docker network inspect wp-net
   ```
-- **Healthcheck-Status von `db` im Detail prüfen:**
-  ```bash
-  docker inspect --format '{{json .State.Health}}' $(docker compose ps -q db)
-  ```
+- **Zertifikatswarnung im Browser:**  
+  Bei einem lokal selbstsignierten Zertifikat ist die Sicherheitswarnung erwartet. Für dauerhaft vertrauenswürdige lokale Zertifikate kann optional eine lokale CA (z. B. `mkcert`) verwendet werden.
 
 ---
 
@@ -225,9 +284,9 @@ Während der Erweiterung um Wiki.js und Grafana traten folgende technische Konfl
 2. **Branch-Schutz für `main`:** Direkte Pushes auf `main` sind gesperrt; mindestens **1 Review** vor jedem Merge erforderlich.
 3. **Collaborators:** Alle Teammitglieder sind als Collaborators im Repository hinzugefügt.
 4. **Entwicklungsablauf:**
-   - Änderungen auf einem Feature-Branch entwickeln (z. B. `feature/docker-setup`, `feature/wiki-grafana`).
+   - Änderungen auf einem Feature-Branch entwickeln (z. B. `feature/docker-setup`, `feature/wiki-grafana`, `feature/reverse-proxy-npm`).
    - Pull-Request gegen `main` erstellen und im Team reviewen.
-   - Nach Freigabe in `main` mergen und optional mit einem Release-Tag versehen (z. B. `v0.2.0`).
+   - Nach Freigabe in `main` mergen und optional mit einem Release-Tag versehen (z. B. `v0.3.0`).
 
 ---
 
