@@ -1,0 +1,23 @@
+# Umgebungsvariablen & Zugangsdaten (NIEMALS ins Repository committen!)
+.env
+.env.*
+!.env.example
+
+# WordPress-Medien/Uploads lokal halten, Ordner ueber .gitkeep versionieren
+wordpress/wp-content/uploads/*
+!wordpress/wp-content/uploads/.gitkeep
+
+# WordPress-Cache, Logs & temporaere Dateien
+wordpress/wp-content/upgrade/
+wordpress/wp-content/cache/
+wordpress/wp-content/debug.log
+*.log
+
+# Betriebssystem- & Editor-Dateien
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
