@@ -57,8 +57,8 @@ wp-int-SchieSenthal/
 ### 1. Repository klonen
 
 ```bash
-git clone <REPOSITORY-URL>
-cd wp-int-SchieSenthal
+git clone https://github.com/fi41-finn/Docker-SchieSenthal.git
+cd Docker-SchieSenthal
 ```
 
 ### 2. Lokale `.env`-Datei anlegen
