@@ -7,6 +7,12 @@
 wordpress/wp-content/uploads/*
 !wordpress/wp-content/uploads/.gitkeep
 
+# Nginx Proxy Manager Laufzeitdaten & Zertifikate (Ordnerstruktur ueber .gitkeep versioniert)
+proxy/data/*
+!proxy/data/.gitkeep
+proxy/letsencrypt/*
+!proxy/letsencrypt/.gitkeep
+
 # WordPress-Cache, Logs & temporaere Dateien
 wordpress/wp-content/upgrade/
 wordpress/wp-content/cache/

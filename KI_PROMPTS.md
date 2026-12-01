@@ -123,3 +123,18 @@
 - **Grafana Image-Tag:** Da `grafana/grafana:10` auf Docker Hub nicht existiert, wurde das offizielle gepinnte 10er-Release `grafana/grafana:10.4.19` verwendet.
 - **Unabhängige Datenhaltung für Wiki.js:** Durch `DB_TYPE: sqlite` und `DB_FILEPATH: /wiki/data/wiki.sqlite` mit Named Volume `wiki_data` benötigt Wiki.js weder PostgreSQL noch eine Kopplung an die WordPress-MariaDB (`db`).
 - **Grafana-Persistenz & Credentials:** Named Volume `grafana_data:/var/lib/grafana` sowie optionale Variablen `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` mit sicheren lokalen Defaults (`admin`/`admin`), damit bestehende `.env`-Dateien kompatibel bleiben.
+
+---
+
+## 8. Integration von Nginx Proxy Manager (Reverse Proxy, HTTPS & Basic Auth)
+
+### Prompt (Auszug)
+> „Wie integrieren wir `jc21/nginx-proxy-manager:2` mit eigener `mariadb:10.5`-Datenbank in unsere bestehende `docker-compose.yml`, stellen alle Dienste ohne Host-Port-Mappings über `*.localhost`-Subdomains mit HTTPS bereit und schützen phpMyAdmin zusätzlich per Basic Auth?“
+
+### Wichtigste Antworten & Entscheidungen
+- **Eigene Datenbank-Instanz (`npm-db`):** `mariadb:10.5` mit eigenem Named Volume `npm_db_data` und Healthcheck (`mysqladmin ping`), strikt getrennt von der WordPress-MariaDB (`db`), verbunden über `DB_MYSQL_HOST: npm-db` und Fail-Fast-Umgebungsvariablen (`NPM_DB_PASSWORD`, `NPM_DB_ROOT_PASSWORD`).
+- **Einheitliches Netzwerk `wp-net`:** Durch `networks: default: name: wp-net` liegen alle sieben Services im selben benannten Docker-Netzwerk. NPM routet intern über Servicenamen (`wordpress:80`, `phpmyadmin:80`, `wiki:3000`, `grafana:3000`).
+- **Entfernung aller Backend-Host-Ports:** Nur `npm` exponiert `80`, `443` und `81`. Alle übrigen Services (`wordpress`, `phpmyadmin`, `wiki`, `grafana`, `db`, `npm-db`) mappen keine Host-Ports mehr.
+- **Lokales TLS/HTTPS:** Da Let's Encrypt `.localhost`-Domains nicht öffentlich validieren kann, wurde ein lokales selbstsigniertes SAN-Zertifikat (`*.localhost`, `wp.localhost`, `pma.localhost`, `wiki.localhost`, `grafana.localhost`) als Custom SSL Certificate in NPM hinterlegt und für alle vier Proxy Hosts mit `Force SSL` (HTTP→HTTPS Redirect) und `HTTP/2 Support` aktiviert.
+- **Access Control für phpMyAdmin:** Über eine NPM Access List (`phpMyAdmin Basic-Auth`) mit `Pass Auth to Host` deaktiviert wird `https://pma.localhost` per HTTP Basic Auth geschützt (`401 Unauthorized` ohne Zugangsdaten), ohne den nachfolgenden Cookie-Login von phpMyAdmin zu stören.
+- **Repository-Hygiene (`proxy/`):** Die Ordnerstruktur `proxy/data/`, `proxy/letsencrypt/` und `proxy/.gitkeep` wird über `.gitkeep`-Dateien versioniert, während Laufzeitdateien über `.gitignore` ausgeschlossen bleiben.
